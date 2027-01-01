@@ -5,7 +5,7 @@ import { makePdf } from './pdf.js';
 import { zipParts, unzip } from './zip.js';
 import * as ocr from './ocr.js';
 
-export const VERSION = '0.1.1';
+export const VERSION = '0.1.2';
 const app = document.getElementById('app');
 const S = { screen: 'home', pid: null, project: null, pages: [], cur: 0, retakeShotId: null, updateReady: null };
 const prefs = Object.assign({ fontSize: 28, dark: false, rate: 1, multi: true }, JSON.parse(localStorage.getItem('bs-prefs') || '{}'));
