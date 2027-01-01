@@ -225,7 +225,7 @@ svg .fill{fill:currentColor;stroke:none}
   .app-title{font-size:34px}
   .home-body{flex-direction:row;gap:24px}
   .home-main{flex:1;min-width:0}
-  .modes{flex:1}.mode-card{padding:20px}.mode-name{font-size:22px}
+  .modes{flex:1}.mode-card{padding:24px;justify-content:center;align-items:flex-start;gap:12px}.mode-ico{width:72px;height:72px;border-radius:20px}.mode-ico svg{width:40px;height:40px}.mode-name{font-size:28px}.mode-desc{font-size:18px}.mode-tag{margin-top:8px;font-size:16px}
   .home-side{width:400px;flex:none}
   .export-body{flex-direction:row;gap:24px}
   .grid{grid-template-columns:repeat(4,minmax(0,1fr))}
