@@ -435,3 +435,24 @@ export function blockMeans(gray, w, h, bw = 16, bh = 12) {
   }
   return out;
 }
+
+// 가장자리에 남은 책 밖 어두운 띠를 하얗게 지우기 (깔끔한 가장자리)
+export function cleanEdges(img, frac = 0.045, dark = 140) {
+  const { w, h, data: d } = img;
+  const lum = (o) => (d[o] * 77 + d[o + 1] * 150 + d[o + 2] * 29) >> 8;
+  const rowMean = (y) => { let s = 0; for (let x = 0; x < w; x += 2) s += lum((y * w + x) * 4); return s / Math.ceil(w / 2); };
+  const colMean = (x) => { let s = 0; for (let y = 0; y < h; y += 2) s += lum((y * w + x) * 4); return s / Math.ceil(h / 2); };
+  const walk = (n, mean, idx) => {
+    const lim = Math.max(3, Math.round(n * frac)); let last = -1;
+    for (let i = 0; i < lim; i++) { if (mean(idx(i)) < dark) last = i; else if (i - last > 3) break; }
+    return last;
+  };
+  const paint = (x0, y0, x1, y1) => { for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { const o = (y * w + x) * 4; d[o] = d[o + 1] = d[o + 2] = 255; } };
+  const t = walk(h, rowMean, (i) => i), b = walk(h, rowMean, (i) => h - 1 - i);
+  const l = walk(w, colMean, (i) => i), r = walk(w, colMean, (i) => w - 1 - i);
+  if (t >= 0) paint(0, 0, w, t + 2);
+  if (b >= 0) paint(0, h - b - 2, w, h);
+  if (l >= 0) paint(0, 0, l + 2, h);
+  if (r >= 0) paint(w - r - 2, 0, w, h);
+  return img;
+}

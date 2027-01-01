@@ -39,7 +39,7 @@ self.onmessage = (e) => {
       out.push({ half: 'L', img: L }, { half: 'R', img: R });
     } else out.push({ half: null, img: flat });
     const res = out.map(({ half, img }) => {
-      const im = enhance === 'none' ? img : ip.enhance(img, enhance || 'bw');
+      const im = enhance === 'none' ? img : ip.cleanEdges(ip.enhance(img, enhance || 'bw'));
       return { half, w: im.w, h: im.h, rgba: im.data.buffer };
     });
     self.postMessage({ id, ok: true, quad: used, auto: auto && !!q, pages: res }, res.map((r) => r.rgba));
