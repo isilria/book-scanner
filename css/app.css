@@ -21,6 +21,7 @@ svg .fill{fill:currentColor;stroke:none}
 
 /* 맨 위 줄 */
 .top{display:flex;align-items:center;gap:10px;flex:none}
+.app-icon{width:40px;height:40px;flex:none}
 .app-title{margin:0;flex:1;font-family:DancingPeoples,-apple-system,"Apple SD Gothic Neo",sans-serif;font-weight:400;font-size:30px}
 .page-title{margin:0;flex:1;min-width:0;font-family:DancingPeoples,-apple-system,"Apple SD Gothic Neo",sans-serif;font-weight:400;font-size:24px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
 .head-icons{display:flex;gap:8px}

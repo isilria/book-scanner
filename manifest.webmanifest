@@ -1,6 +1,6 @@
 {
-  "name": "내 스캐너",
-  "short_name": "내 스캐너",
+  "name": "한장한장 · 책과 문서 스캐너",
+  "short_name": "한장한장",
   "description": "책과 문서를 찍어 깔끔한 JPG·PDF로 만드는 스캐너",
   "lang": "ko",
   "start_url": "./",
@@ -10,8 +10,21 @@
   "background_color": "#f3f7fb",
   "theme_color": "#f3f7fb",
   "icons": [
-    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
-    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
-    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
   ]
 }

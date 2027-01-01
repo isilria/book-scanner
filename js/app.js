@@ -5,7 +5,7 @@ import { makePdf } from './pdf.js';
 import { zipParts, unzip } from './zip.js';
 import * as ocr from './ocr.js';
 
-export const VERSION = '0.1.0';
+export const VERSION = '0.1.1';
 const app = document.getElementById('app');
 const S = { screen: 'home', pid: null, project: null, pages: [], cur: 0, retakeShotId: null, updateReady: null };
 const prefs = Object.assign({ fontSize: 28, dark: false, rate: 1, multi: true }, JSON.parse(localStorage.getItem('bs-prefs') || '{}'));
@@ -105,7 +105,7 @@ async function renderHome() {
   const resume = projects.find((p) => p.type === 'book' && p.count > 0);
   const lastBackup = +localStorage.getItem('bs-last-backup') || 0;
   app.innerHTML = `<div class="screen home">
-    <header class="top"><h1 class="app-title">내 스캐너</h1>${headerRight()}</header>
+    <header class="top"><img class="app-icon" src="icons/icon.svg" alt=""><h1 class="app-title">한장한장</h1>${headerRight()}</header>
     <div class="home-body">
       <div class="home-main">
         <div class="modes">
@@ -484,7 +484,7 @@ async function backupExport() {
     }
     entries.unshift({ name: 'manifest.json', data: new TextEncoder().encode(JSON.stringify(man)) });
     const d = new Date(); const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
-    const file = new File(zipParts(entries), `스캐너백업_${stamp}.zip`, { type: 'application/zip' });
+    const file = new File(zipParts(entries), `한장한장백업_${stamp}.zip`, { type: 'application/zip' });
     pr.close();
     balloon({ title: '백업 파일이 준비됐어요', html: `<p>${projects.length}개, ${(file.size / 1048576).toFixed(1)}MB예요. 파일 앱의 iCloud Drive에 저장해 두면 폰을 바꿔도 불러올 수 있어요.</p>`, actions: [
       { label: '닫기' }, { label: '저장하기', kind: 'primary', onClick: async () => { if (await shareOrDownload([file])) { localStorage.setItem('bs-last-backup', Date.now()); if (S.screen === 'home') renderHome(); } } }
