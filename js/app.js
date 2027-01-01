@@ -5,10 +5,19 @@ import { makePdf } from './pdf.js';
 import { zipParts, unzip } from './zip.js';
 import * as ocr from './ocr.js';
 
-export const VERSION = '0.1.3';
+export const VERSION = '0.2.0';
 const app = document.getElementById('app');
 const S = { screen: 'home', pid: null, project: null, pages: [], cur: 0, retakeShotId: null, updateReady: null };
-const prefs = Object.assign({ fontSize: 28, dark: false, rate: 1, multi: true }, JSON.parse(localStorage.getItem('bs-prefs') || '{}'));
+const prefs = Object.assign({ fontSize: 28, dark: false, rate: 1, multi: true, sens: 'mid', theme: 'auto' }, JSON.parse(localStorage.getItem('bs-prefs') || '{}'));
+function applyThemeDarkNow() { return prefs.theme === 'dark' || (prefs.theme === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches); }
+function applyTheme() {
+  document.documentElement.dataset.theme = prefs.theme;
+  const dark = prefs.theme === 'dark' || (prefs.theme === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#0f1830' : '#f3f7fb');
+  return dark;
+}
+applyTheme();
+matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', applyTheme);
 const savePrefs = () => localStorage.setItem('bs-prefs', JSON.stringify(prefs));
 
 // ---------- 그림 주소(blob URL) 정리 ----------
@@ -76,11 +85,14 @@ const I = {
   play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" class="fill"/></svg>',
   pause: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h4v14H7zM13 5h4v14h-4z" class="fill"/></svg>',
   left: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>',
-  right: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>'
+  right: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>',
+  moon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg>',
+  sun: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>'
 };
 const iconBtn = (act, icon, label, extra = '') => `<button class="icon-btn" data-act="${act}" aria-label="${label}" ${extra}>${icon}</button>`;
 function headerRight() {
-  return `<div class="head-icons">${iconBtn('update', I.update, '업데이트', S.updateReady ? 'data-dot="1"' : '')}${iconBtn('settings', I.gear, '설정')}</div>`;
+  const dark = document.documentElement.dataset.theme === 'dark' || (document.documentElement.dataset.theme === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
+  return `<div class="head-icons">${iconBtn('theme', dark ? I.sun : I.moon, dark ? '밝은 화면으로' : '어두운 화면으로')}${iconBtn('update', I.update, '업데이트', S.updateReady ? 'data-dot="1"' : '')}${iconBtn('settings', I.gear, '설정')}</div>`;
 }
 const fmtDate = (t) => { const d = new Date(t); return `${d.getMonth() + 1}월 ${d.getDate()}일`; };
 
@@ -144,18 +156,25 @@ async function renderHome() {
 }
 
 // ================= 찍기 화면 =================
+const SENS = { low: { move: 14, still: 3.5, hold: 900 }, mid: { move: 10, still: 4.5, hold: 650 }, high: { move: 8, still: 5.5, hold: 500 } };
+const FULL_REGION = [[0.08, 0.1], [0.92, 0.1], [0.92, 0.9], [0.08, 0.9]];
+const quadSize = (q, w, h) => {
+  const d = (a, b) => Math.hypot((a[0] - b[0]) * w, (a[1] - b[1]) * h);
+  return [(d(q[0], q[1]) + d(q[3], q[2])) / 2, (d(q[0], q[3]) + d(q[1], q[2])) / 2];
+};
 async function renderCapture() {
   const P = S.project, book = P.type === 'book';
   const lastPage = S.pages[S.pages.length - 1];
   app.innerHTML = `<div class="screen capture ${book ? 'book' : 'scan'}">
     <div class="cam">
       <video playsinline muted autoplay></video>
-      <canvas class="overlay"></canvas>
+      <div class="region-layer"></div>
       <div class="cam-top">
         ${iconBtn('cap-back', I.back, '뒤로', 'data-dark="1"')}
         <span class="cam-pill strong">${book ? '북스캔' : '일반 스캔'}</span>
-        <span class="cam-pill title">${esc(P.title)}</span>
         ${S.retakeShotId ? '<span class="cam-pill warn">다시 찍기</span>' : ''}
+        <span class="grow"></span>
+        <button class="cam-fit" data-act="fit">자동 맞추기</button>
       </div>
       <div class="cam-status"><span>카메라를 켜고 있어요</span></div>
       <div class="flash"></div>
@@ -176,7 +195,7 @@ async function renderCapture() {
       `}
     </div>
   </div>`;
-  const video = app.querySelector('video'), overlay = app.querySelector('.overlay'), status = app.querySelector('.cam-status span');
+  const video = app.querySelector('video'), layer = app.querySelector('.region-layer'), status = app.querySelector('.cam-status span');
   const setStatus = (t) => { if (status.textContent !== t) status.textContent = t; };
   try { await startCamera(video); }
   catch (e) {
@@ -185,51 +204,99 @@ async function renderCapture() {
     return;
   }
   const analyze = makeAnalyzer(video);
-  let quad = null, lastQuadAt = 0, busy = false, armed = false, stillSince = 0, started = Date.now();
-  let timer = setInterval(() => {
+  // 스캔 영역: 북스캔은 책마다 기억, 일반 스캔은 종이마다 자동으로 따라감
+  let region = book ? (P.region || null) : (S.scanRegion || null);
+  let lastDrag = 0, saveTimer = 0, anim = 0;
+  const editor = makeRegionEditor(layer, video, () => region || FULL_REGION, (q) => {
+    region = q; lastDrag = Date.now();
+    if (book) { clearTimeout(saveTimer); saveTimer = setTimeout(async () => { S.project = await db.touchProject(P.id, { region }); }, 500); } else S.scanRegion = q;
+  });
+  const moveTo = (q) => {
+    cancelAnimationFrame(anim);
+    const from = (region || FULL_REGION).map((p) => p.slice()), t0 = performance.now();
+    const step = (t) => {
+      const k = Math.min(1, (t - t0) / 260), e = 1 - Math.pow(1 - k, 3);
+      region = from.map((p, i) => [p[0] + (q[i][0] - p[0]) * e, p[1] + (q[i][1] - p[1]) * e]); editor.draw();
+      if (k < 1) anim = requestAnimationFrame(step); else { if (book) db.touchProject(P.id, { region: q }).then((p) => { S.project = p; }); else S.scanRegion = q; }
+    };
+    anim = requestAnimationFrame(step);
+  };
+  S._fit = () => {
+    const q = analyze.detect();
+    if (q) { moveTo(q); toast('종이 테두리에 맞췄어요. 모서리를 끌어 고칠 수 있어요'); lastDrag = Date.now(); }
+    else toast('테두리를 찾지 못했어요. 초록 동그라미를 끌어 직접 맞춰 주세요', 3000);
+  };
+  let ready = false, busy = false, armed = false, stillSince = 0;
+  const t0 = Date.now(); let lastDetect = 0; const recent = [];
+  const sens = () => SENS[prefs.sens] || SENS.mid;
+  editor.draw();
+  const timer = setInterval(() => {
     if (busy || document.hidden) return;
     const r = analyze(); if (!r) return;
     const now = Date.now();
-    if (r.quad) { quad = r.quad; lastQuadAt = now; } else if (now - lastQuadAt > 700) quad = null;
-    drawOverlay(overlay, video, quad);
-    if (!book) { setStatus(quad ? '초록 테두리 안이 찍혀요. 동그란 버튼을 누르세요' : '종이가 화면에 다 들어오게 해 주세요'); return; }
-    const auto = S.project.auto !== false;
-    if (r.motion > 7) { armed = true; stillSince = 0; setStatus(auto ? '넘기는 중이에요' : '동그란 버튼을 눌러 찍어요'); return; }
-    if (r.motion < 3.5) { if (!stillSince) stillSince = now; } else stillSince = 0;
-    if (!auto) { setStatus(quad ? '동그란 버튼을 눌러 찍어요' : '책이 화면에 다 들어오게 해 주세요'); return; }
-    if (now - started > 1500 && !armed && !S.pages.length && !S.firstShotDone) armed = true;
-    const stillFor = stillSince ? now - stillSince : 0;
-    if (armed && (quad ? stillFor > 700 : stillFor > 1500)) { armed = false; shoot(); return; }
-    setStatus(!quad ? '책이 화면에 다 들어오게 해 주세요' : armed ? '멈추면 찰칵 찍어요' : '다음 장을 넘기세요. 멈추면 찍어요');
-  }, 220);
-  const onResize = () => drawOverlay(overlay, video, quad);
+    if (!ready) {
+      if (r.bright > 14 && now - t0 > 700) {
+        ready = true;
+        if (!region) { const q = analyze.detect(); if (q) moveTo(q); else { region = FULL_REGION.map((p) => p.slice()); editor.draw(); } }
+      } else { setStatus('카메라를 켜고 있어요'); return; }
+    }
+    // 일반 스캔: 같은 테두리가 세 번 이어 잡히면 부드럽게 따라감(직접 끈 뒤 4초는 그대로)
+    if (!book && now - lastDetect > 450 && now - lastDrag > 4000 && !editor.dragging()) {
+      lastDetect = now; const q = analyze.detect();
+      if (q) { recent.push(q); if (recent.length > 3) recent.shift(); } else recent.length = 0;
+      if (recent.length === 3 && recent.every((a) => quadDiff(a, recent[2]) < 0.03) && quadDiff(region || FULL_REGION, recent[2]) > 0.02) moveTo(recent[2]);
+    }
+    if (!book) { setStatus('초록 테두리 안이 찍혀요. 모서리를 끌어 고칠 수 있어요'); return; }
+    const auto = S.project.auto !== false, sv = sens();
+    if (!S.pages.length) { setStatus('초록 테두리를 책 네 모서리에 맞추고 동그란 버튼을 눌러 주세요'); return; }
+    if (!auto) { setStatus('동그란 버튼을 눌러 찍어요'); return; }
+    if (editor.dragging() || now - lastDrag < 1500) { stillSince = 0; setStatus('테두리를 맞추고 있어요'); return; }
+    if (r.motion > sv.move) { armed = true; stillSince = 0; setStatus('넘기는 중이에요'); return; }
+    if (r.motion < sv.still) { if (!stillSince) stillSince = now; } else stillSince = 0;
+    if (armed && stillSince && now - stillSince > sv.hold) { armed = false; shoot(); return; }
+    setStatus(armed ? '멈추면 찰칵 찍어요' : '다음 장을 넘기세요. 손을 떼면 찍어요');
+  }, 200);
+  const onResize = () => editor.draw();
   window.addEventListener('resize', onResize);
-  cleanup = () => { clearInterval(timer); window.removeEventListener('resize', onResize); stopCamera(); };
+  cleanup = () => { clearInterval(timer); cancelAnimationFrame(anim); clearTimeout(saveTimer); window.removeEventListener('resize', onResize); stopCamera(); S._fit = null; S._shoot = null; };
 
   async function shoot() {
-    if (busy) return; busy = true; S.firstShotDone = true;
+    if (busy) return;
+    if (!ready) { toast('카메라가 아직 켜지는 중이에요'); return; }
+    busy = true;
     const fl = app.querySelector('.flash'); fl.classList.remove('go'); void fl.offsetWidth; fl.classList.add('go');
     setStatus('찰칵! 정리하고 있어요');
     try {
-      const { canvas, ctx, w, h } = grabFrame(video, 3200);
+      let frame, tries = 0;
+      // 화면이 까만 순간은 건너뜀
+      for (;;) {
+        frame = grabFrame(video, 3200);
+        const smp = frame.ctx.getImageData(0, 0, frame.w, frame.h).data;
+        let sum = 0, cnt = 0; for (let i = 0; i < smp.length; i += 4 * 997) { sum += smp[i] + smp[i + 1] + smp[i + 2]; cnt++; }
+        if (sum / cnt / 3 > 12 || tries >= 5) break;
+        freeCanvas(frame.canvas); tries++; await new Promise((r) => setTimeout(r, 250));
+      }
+      const { canvas, ctx, w, h } = frame;
       const orig = await toBlob(canvas, 'image/jpeg', 0.85);
       const data = ctx.getImageData(0, 0, w, h);
       freeCanvas(canvas);
-      const P = S.project;
-      const split = book && P.split !== false;
-      const r = await runWorker(data, { quad: null, kind: P.type, split, enhance: P.enhance || 'bw' });
+      const Pp = S.project;
+      const split = book && Pp.split !== false;
+      const quad = (region || FULL_REGION).map((p) => p.slice());
+      let rotate = 0;
+      if (book) { const [qw, qh] = quadSize(quad, w, h); rotate = Pp.rotate != null ? Pp.rotate : (qh > qw * 1.05 ? 3 : 0); }
+      const r = await runWorker(data, { quad, rotate, kind: Pp.type, split, enhance: Pp.enhance || 'bw' });
       const pages = await encodePages(r.pages);
-      const shot = { id: db.uid(), blob: orig, w, h, quad: r.quad, auto: r.auto, rotate: 0, split, createdAt: Date.now() };
+      const shot = { id: db.uid(), blob: orig, w, h, quad, auto: false, rotate, split, createdAt: Date.now() };
       const replacing = S.retakeShotId;
-      await db.saveShot(P.id, shot, pages, replacing);
-      S.project = await db.getProject(P.id); S.pages = await db.listPages(P.id);
+      await db.saveShot(Pp.id, shot, pages, replacing);
+      S.project = await db.getProject(Pp.id); S.pages = await db.listPages(Pp.id);
       if (replacing) {
         S.retakeShotId = null;
         const idx = S.pages.findIndex((p) => p.shotId === shot.id);
         toast('다시 찍은 쪽으로 바꿨어요');
         return go(book ? 'result' : 'export', { cur: Math.max(0, idx) });
       }
-      if (!r.auto) toast('종이 테두리를 못 찾아서 화면 전체를 저장했어요. 나중에 모서리를 고칠 수 있어요', 3200);
       if (!book && !prefs.multi) return go('export');
       updateCaptureCounts(pages);
       setStatus(book ? '저장했어요. 다음 장을 넘기세요' : '저장했어요. 다음 장을 놓으세요');
@@ -239,6 +306,42 @@ async function renderCapture() {
   }
   S._shoot = shoot;
 }
+function quadDiff(a, b) { let m = 0; for (let i = 0; i < 4; i++) m = Math.max(m, Math.abs(a[i][0] - b[i][0]), Math.abs(a[i][1] - b[i][1])); return m; }
+// 미리보기 위에서 네 모서리를 끌어 스캔 영역 맞추기
+function makeRegionEditor(layer, video, get, set) {
+  layer.innerHTML = `<svg class="rg-svg" aria-hidden="true"><path class="rg-dim" fill-rule="evenodd"/><polygon class="rg-line"/></svg>${[0, 1, 2, 3].map((i) => `<div class="rg-handle" data-h="${i}" role="slider" aria-label="스캔 영역 모서리 ${i + 1}" tabindex="0"></div>`).join('')}`;
+  const svg = layer.querySelector('svg'), dim = layer.querySelector('.rg-dim'), line = layer.querySelector('.rg-line'), hs = [...layer.querySelectorAll('.rg-handle')];
+  let drag = -1;
+  const box = () => {
+    const r = layer.getBoundingClientRect(), vw = video.videoWidth || 3, vh = video.videoHeight || 4;
+    const s = Math.min(r.width / vw, r.height / vh), w = vw * s, h = vh * s;
+    return { W: r.width, H: r.height, x: (r.width - w) / 2, y: (r.height - h) / 2, w, h, left: r.left, top: r.top };
+  };
+  function draw() {
+    const b = box(), q = get();
+    svg.setAttribute('viewBox', `0 0 ${b.W} ${b.H}`);
+    const pts = q.map(([x, y]) => [b.x + x * b.w, b.y + y * b.h]);
+    hs.forEach((h, i) => { h.style.transform = `translate(${pts[i][0]}px, ${pts[i][1]}px)`; });
+    line.setAttribute('points', pts.map((p) => p.join(',')).join(' '));
+    dim.setAttribute('d', `M0 0H${b.W}V${b.H}H0Z M${pts.map((p) => p.join(' ')).join(' L')} Z`);
+  }
+  layer.addEventListener('pointerdown', (e) => { const h = e.target.closest('.rg-handle'); if (!h) return; drag = +h.dataset.h; h.setPointerCapture(e.pointerId); h.classList.add('on'); e.preventDefault(); });
+  layer.addEventListener('pointermove', (e) => {
+    if (drag < 0) return; const b = box();
+    const q = get().map((p) => p.slice());
+    q[drag] = [Math.min(1, Math.max(0, (e.clientX - b.left - b.x) / b.w)), Math.min(1, Math.max(0, (e.clientY - b.top - b.y) / b.h))];
+    set(q); draw();
+  });
+  const end = () => { if (drag >= 0) { hs[drag].classList.remove('on'); drag = -1; } };
+  layer.addEventListener('pointerup', end); layer.addEventListener('pointercancel', end);
+  layer.addEventListener('keydown', (e) => {
+    const h = e.target.closest('.rg-handle'); if (!h) return;
+    const d = { ArrowLeft: [-0.01, 0], ArrowRight: [0.01, 0], ArrowUp: [0, -0.01], ArrowDown: [0, 0.01] }[e.key]; if (!d) return;
+    const i = +h.dataset.h, q = get().map((p) => p.slice());
+    q[i] = [Math.min(1, Math.max(0, q[i][0] + d[0])), Math.min(1, Math.max(0, q[i][1] + d[1]))]; set(q); draw(); e.preventDefault();
+  });
+  return { draw, dragging: () => drag >= 0 };
+}
 function updateCaptureCounts(newPages) {
   const P = S.project;
   const sc = app.querySelector('.saved-count'); if (sc) sc.innerHTML = `${P.count}쪽<br>저장됨`;
@@ -247,17 +350,6 @@ function updateCaptureCounts(newPages) {
   const tray = app.querySelector('.tray');
   if (tray) tray.innerHTML = `${S.pages.slice(-3).map((p) => `<img src="${url(p.thumb)}" alt="">`).join('')}<span>${S.pages.length}장 찍음</span>`;
   const done = app.querySelector('.done-btn'); if (done) done.disabled = !S.pages.length;
-}
-function drawOverlay(cv, video, quad) {
-  const r = cv.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
-  if (cv.width !== Math.round(r.width * dpr)) { cv.width = Math.round(r.width * dpr); cv.height = Math.round(r.height * dpr); }
-  const ctx = cv.getContext('2d'); ctx.clearRect(0, 0, cv.width, cv.height);
-  if (!quad || !video.videoWidth) return;
-  // object-fit: contain 계산
-  const s = Math.min(cv.width / video.videoWidth, cv.height / video.videoHeight);
-  const dw = video.videoWidth * s, dh = video.videoHeight * s, ox = (cv.width - dw) / 2, oy = (cv.height - dh) / 2;
-  ctx.lineWidth = 3.5 * dpr; ctx.strokeStyle = '#8fd3b4'; ctx.fillStyle = 'rgba(143,211,180,0.12)';
-  ctx.beginPath(); quad.forEach(([x, y], i) => { const px = ox + x * dw, py = oy + y * dh; i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); }); ctx.closePath(); ctx.fill(); ctx.stroke();
 }
 
 // ================= 일반 스캔 내보내기 =================
@@ -366,7 +458,7 @@ function pageMenu(index) {
   const P = S.project, p = S.pages[index], book = P.type === 'book';
   const b = balloon({ title: `${index + 1}${book ? '쪽' : '번째 장'}`, wide: true, html: `<div class="pm-preview"><img src="${url(p.img)}" alt=""></div>`, actions: [
     { label: '모서리 고치기', onClick: () => { cornerEditor(p); } },
-    { label: '돌리기', onClick: async () => { await rotateShot(p); } },
+    { label: book ? '책 전체 돌리기' : '돌리기', onClick: async () => { if (book) await rotateBook(p); else await rotateShot(p); } },
     ...(!book ? [{ label: '앞으로', onClick: async () => { await movePage(index, -1); } }, { label: '뒤로', onClick: async () => { await movePage(index, 1); } }] : []),
     { label: '지우기', kind: 'danger', onClick: async () => {
       if (await ask('이 장을 지울까요?', '<p>지우면 되돌릴 수 없어요.</p>', '지우기', 'danger')) { await db.deletePage(p); toast('지웠어요'); await go(S.screen, { cur: Math.max(0, index - 1) }); }
@@ -386,6 +478,17 @@ async function rotateShot(p) {
   shot.rotate = ((shot.rotate || 0) + 1) % 4;
   const pr = progress('돌리는 중');
   try { await db.importProject(S.project, [shot], []); await reprocessShot(S.project, shot); } finally { pr.close(); }
+  await go(S.screen);
+}
+async function rotateBook(p) {
+  const P = S.project, first = await db.getShot(p.shotId);
+  const r = (((P.rotate != null ? P.rotate : first.rotate) || 0) + 1) % 4;
+  S.project = await db.touchProject(P.id, { rotate: r });
+  const shots = await db.getAllShots(P.id);
+  const pr = progress('책 전체 돌리는 중');
+  try { for (let k = 0; k < shots.length; k++) { pr.set(k / shots.length, `${k + 1} / ${shots.length}장`); shots[k].rotate = r; await db.importProject(S.project, [shots[k]], []); await reprocessShot(S.project, shots[k]); } }
+  finally { pr.close(); }
+  toast('다음에 찍는 쪽도 이 방향으로 돌려요');
   await go(S.screen);
 }
 async function cornerEditor(p) {
@@ -517,6 +620,12 @@ function backupImport() {
 }
 
 // ---------- 설정·업데이트 ----------
+document.addEventListener('click', (e) => {
+  const c = e.target.closest('.balloon [data-set]'); if (!c) return;
+  prefs[c.dataset.set] = c.dataset.v; savePrefs();
+  c.parentElement.querySelectorAll('[data-set]').forEach((x) => x.setAttribute('aria-pressed', x === c));
+  if (c.dataset.set === 'theme') { applyTheme(); if (S.screen !== 'capture') go(S.screen); }
+});
 async function settings() {
   const info = await db.storageInfo();
   const mb = (v) => v == null ? '알 수 없음' : v > 1073741824 ? (v / 1073741824).toFixed(1) + 'GB' : (v / 1048576).toFixed(0) + 'MB';
@@ -524,6 +633,8 @@ async function settings() {
   balloon({ title: '설정', html: `
     <div class="set-row"><b>쓰는 공간</b><span>${mb(info.usage)} / 쓸 수 있는 공간 ${mb(info.quota)}</span></div>
     <div class="set-row"><b>오래 보관</b><span>${info.persisted ? '켜져 있어요. 사파리가 마음대로 지우지 않아요.' : standalone ? '아직 허락받지 못했어요. 가끔 백업해 두세요.' : '홈 화면에 추가해서 열면 더 안전하게 보관돼요. (공유 버튼 › 홈 화면에 추가)'}</span></div>
+    <div class="set-row"><b>화면</b><div class="chips">${[['auto', '기기 따라'], ['light', '밝게'], ['dark', '어둡게']].map(([v, l]) => `<button class="chip" data-set="theme" data-v="${v}" aria-pressed="${prefs.theme === v}">${l}</button>`).join('')}</div></div>
+    <div class="set-row"><b>자동 찍기 민감도</b><span>손이 멈춘 걸 얼마나 빨리 알아챌지 골라요</span><div class="chips">${[['low', '느긋하게'], ['mid', '보통'], ['high', '빠르게']].map(([v, l]) => `<button class="chip" data-set="sens" data-v="${v}" aria-pressed="${prefs.sens === v}">${l}</button>`).join('')}</div></div>
     <div class="set-row"><b>버전</b><span>${VERSION}</span></div>`, actions: [
     { label: '백업 불러오기', onClick: () => { backupImport(); } },
     { label: '백업 내보내기', kind: 'primary', onClick: () => { backupExport(); } }
@@ -553,6 +664,7 @@ app.addEventListener('click', async (e) => {
   const a = el.dataset.act, id = el.dataset.id, i = el.dataset.i != null ? +el.dataset.i : null;
   switch (a) {
     case 'settings': return settings();
+    case 'theme': { prefs.theme = applyThemeDarkNow() ? 'light' : 'dark'; savePrefs(); applyTheme(); return go(S.screen); }
     case 'update': return updateBalloon();
     case 'backup': return backupExport();
     case 'new-scan': return newProject('scan');
@@ -573,6 +685,7 @@ app.addEventListener('click', async (e) => {
     case 'cap-result': return go('result', { cur: S.pages.length - 1 });
     case 'cap-done': return go('export');
     case 'shoot': return S._shoot && S._shoot();
+    case 'fit': return S._fit && S._fit();
     case 't-auto': case 't-split': {
       const key = a === 't-auto' ? 'auto' : 'split';
       S.project = await db.touchProject(S.pid, { [key]: S.project[key] === false });

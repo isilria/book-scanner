@@ -274,3 +274,164 @@ export function frameDiff(a, b) {
   for (let i = 0; i < a.length; i++) s += Math.abs(a[i] - b[i]);
   return s / a.length;
 }
+
+// ---------- 0.2: 색까지 보는 종이 찾기 ----------
+// 바깥 테두리 띠의 색을 '바탕'으로 보고, 그보다 밝고 색이 다른 큰 덩어리를 종이로 봄.
+// 덩어리의 볼록 껍질에서 가장 넓은 사각형을 고르고, 모양이 사각형답지 않으면 null.
+export function detectPaper(rgba, w, h) {
+  const n = w * h;
+  const L = new Uint8Array(n), A = new Int16Array(n), B = new Int16Array(n);
+  for (let i = 0, j = 0; i < n; i++, j += 4) {
+    const r = rgba[j], g = rgba[j + 1], b = rgba[j + 2];
+    L[i] = (r * 77 + g * 150 + b * 29) >> 8;
+    A[i] = r - g; B[i] = ((r + g) >> 1) - b;
+  }
+  const Lb = boxBlur(L, w, h, 1);
+  // 테두리 띠(6%)의 중앙값 = 바탕색
+  const ring = Math.max(2, Math.round(Math.min(w, h) * 0.06));
+  const sL = [], sA = [], sB = [];
+  for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) {
+    if (x >= ring && x < w - ring && y >= ring && y < h - ring) continue;
+    const i = y * w + x; sL.push(Lb[i]); sA.push(A[i]); sB.push(B[i]);
+  }
+  const med = (a) => { a.sort((p, q) => p - q); return a[a.length >> 1]; };
+  const bgL = med(sL), bgA = med(sA), bgB = med(sB);
+  const th = otsu(Lb);
+  const mask = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    const dist = Math.abs(Lb[i] - bgL) + 1.6 * Math.abs(A[i] - bgA) + 1.6 * Math.abs(B[i] - bgB);
+    const bright = Lb[i] >= Math.min(th, bgL + 12) || Lb[i] > bgL + 18;
+    if (bright && dist > 22 && Lb[i] > 70) mask[i] = 1;
+  }
+  return quadFromMask(mask, w, h);
+}
+export function quadFromMask(mask, w, h) {
+  const n = w * h;
+  const k = Math.max(1, Math.round(Math.min(w, h) / 120));
+  let m = dilate(mask, w, h, k + 1); m = erode(m, w, h, k + 1);
+  m = erode(m, w, h, k + 1); m = dilate(m, w, h, k + 1);
+  const comp = largestComponent(m, w, h);
+  if (!comp || comp.area < n * 0.12) return null;
+  const pts = [];
+  for (let y = 0; y < h; y++) {
+    let a = -1, b = -1;
+    for (let x = 0; x < w; x++) if (comp.label[y * w + x]) { if (a < 0) a = x; b = x; }
+    if (a >= 0) { pts.push([a, y]); if (b !== a) pts.push([b, y]); }
+  }
+  let hull = convexHull(pts);
+  if (hull.length < 4) return null;
+  if (hull.length > 36) { const step = hull.length / 36; hull = Array.from({ length: 36 }, (_, i) => hull[Math.floor(i * step)]); }
+  const hullA = polyArea(hull);
+  let best = null, bestA = 0;
+  const H = hull.length;
+  for (let a = 0; a < H; a++) for (let b = a + 1; b < H; b++) for (let c = b + 1; c < H; c++) for (let d = c + 1; d < H; d++) {
+    const q = [hull[a], hull[b], hull[c], hull[d]];
+    const ar = polyArea(q);
+    if (ar > bestA) { bestA = ar; best = q; }
+  }
+  if (!best) return null;
+  const frac = bestA / n;
+  if (frac < 0.15 || frac > 0.985) return null;
+  if (bestA / hullA < 0.85) return null;
+  if (comp.area / bestA < 0.72) return null;
+  const q = orderQuad(best);
+  for (let i = 0; i < 4; i++) { const ang = angleAt(q[(i + 3) % 4], q[i], q[(i + 1) % 4]); if (ang < 60 || ang > 120) return null; }
+  return q.map(([x, y]) => [x / (w - 1), y / (h - 1)]);
+}
+function dilate(m, w, h, r) { return morph(m, w, h, r, 1); }
+function erode(m, w, h, r) { return morph(m, w, h, r, 0); }
+function morph(m, w, h, r, isDilate) {
+  // 가로 → 세로 두 번에 나눠 사각 창으로
+  const t = new Uint8Array(w * h), o = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) {
+    let cnt = 0; const row = y * w;
+    for (let x = -r; x <= r; x++) if (x >= 0 && x < w && m[row + x]) cnt++;
+    for (let x = 0; x < w; x++) {
+      const win = Math.min(w - 1, x + r) - Math.max(0, x - r) + 1;
+      t[row + x] = isDilate ? (cnt > 0 ? 1 : 0) : (cnt === win ? 1 : 0);
+      const add = x + r + 1, rem = x - r;
+      if (add < w && m[row + add]) cnt++;
+      if (rem >= 0 && m[row + rem]) cnt--;
+    }
+  }
+  for (let x = 0; x < w; x++) {
+    let cnt = 0;
+    for (let y = -r; y <= r; y++) if (y >= 0 && y < h && t[y * w + x]) cnt++;
+    for (let y = 0; y < h; y++) {
+      const win = Math.min(h - 1, y + r) - Math.max(0, y - r) + 1;
+      o[y * w + x] = isDilate ? (cnt > 0 ? 1 : 0) : (cnt === win ? 1 : 0);
+      const add = y + r + 1, rem = y - r;
+      if (add < h && t[add * w + x]) cnt++;
+      if (rem >= 0 && t[rem * w + x]) cnt--;
+    }
+  }
+  return o;
+}
+function largestComponent(m, w, h) {
+  const label = new Int32Array(w * h), stack = new Int32Array(w * h);
+  let id = 0, best = 0, bestArea = 0;
+  for (let i = 0; i < m.length; i++) {
+    if (!m[i] || label[i]) continue;
+    id++; let sp = 0, area = 0; stack[sp++] = i; label[i] = id;
+    while (sp) {
+      const p = stack[--sp]; area++;
+      const x = p % w;
+      if (x > 0 && m[p - 1] && !label[p - 1]) { label[p - 1] = id; stack[sp++] = p - 1; }
+      if (x < w - 1 && m[p + 1] && !label[p + 1]) { label[p + 1] = id; stack[sp++] = p + 1; }
+      if (p >= w && m[p - w] && !label[p - w]) { label[p - w] = id; stack[sp++] = p - w; }
+      if (p < m.length - w && m[p + w] && !label[p + w]) { label[p + w] = id; stack[sp++] = p + w; }
+    }
+    if (area > bestArea) { bestArea = area; best = id; }
+  }
+  if (!best) return null;
+  const out = new Uint8Array(w * h);
+  for (let i = 0; i < out.length; i++) if (label[i] === best) out[i] = 1;
+  return { label: out, area: bestArea };
+}
+function convexHull(p) {
+  p = p.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lo = [], up = [];
+  for (const q of p) { while (lo.length >= 2 && cross(lo[lo.length - 2], lo[lo.length - 1], q) <= 0) lo.pop(); lo.push(q); }
+  for (let i = p.length - 1; i >= 0; i--) { const q = p[i]; while (up.length >= 2 && cross(up[up.length - 2], up[up.length - 1], q) <= 0) up.pop(); up.push(q); }
+  up.pop(); lo.pop();
+  return lo.concat(up);
+}
+function polyArea(q) { let a = 0; for (let i = 0; i < q.length; i++) { const [x1, y1] = q[i], [x2, y2] = q[(i + 1) % q.length]; a += x1 * y2 - x2 * y1; } return Math.abs(a) / 2; }
+function orderQuad(q) {
+  // [왼위, 오른위, 오른아래, 왼아래]
+  const s = q.map(([x, y]) => x + y), d = q.map(([x, y]) => x - y);
+  const tl = q[s.indexOf(Math.min(...s))], br = q[s.indexOf(Math.max(...s))];
+  const tr = q[d.indexOf(Math.max(...d))], bl = q[d.indexOf(Math.min(...d))];
+  const set = new Set([tl, tr, br, bl]);
+  if (set.size === 4) return [tl, tr, br, bl];
+  // 45도 가까이 돌아간 경우: 가운데 기준 각도로 정렬
+  const cx = q.reduce((a, p) => a + p[0], 0) / 4, cy = q.reduce((a, p) => a + p[1], 0) / 4;
+  const sorted = q.slice().sort((a, b) => Math.atan2(a[1] - cy, a[0] - cx) - Math.atan2(b[1] - cy, b[0] - cx));
+  let k = 0, m = Infinity; sorted.forEach((p, i) => { if (p[0] + p[1] < m) { m = p[0] + p[1]; k = i; } });
+  return [0, 1, 2, 3].map((i) => sorted[(k + i) % 4]);
+}
+function angleAt(a, b, c) {
+  const v1 = [a[0] - b[0], a[1] - b[1]], v2 = [c[0] - b[0], c[1] - b[1]];
+  const cos = (v1[0] * v2[0] + v1[1] * v2[1]) / (Math.hypot(...v1) * Math.hypot(...v2) || 1);
+  return Math.acos(Math.max(-1, Math.min(1, cos))) * 180 / Math.PI;
+}
+
+// 펼친 책이 세로로 길면(책을 옆으로 놓고 찍음) 가로 접힌 곳 찾기
+export function findGutterH(img) {
+  const t = rotate90(img, true);
+  const x = findGutter(t);
+  return img.h - 1 - x; // 시계 방향으로 돌렸으니 원래 y로
+}
+
+// 손떨림에 덜 민감한 움직임 재기: 큰 칸 평균끼리 비교
+export function blockMeans(gray, w, h, bw = 16, bh = 12) {
+  const out = new Float32Array(bw * bh);
+  for (let by = 0; by < bh; by++) for (let bx = 0; bx < bw; bx++) {
+    let s = 0, c = 0;
+    const x0 = Math.floor(bx * w / bw), x1 = Math.floor((bx + 1) * w / bw), y0 = Math.floor(by * h / bh), y1 = Math.floor((by + 1) * h / bh);
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { s += gray[y * w + x]; c++; }
+    out[by * bw + bx] = s / Math.max(1, c);
+  }
+  return out;
+}

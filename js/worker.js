@@ -24,7 +24,7 @@ self.onmessage = (e) => {
     let q = quad || detect(img);
     const auto = !quad;
     const used = q || [[0, 0], [1, 0], [1, 1], [0, 1]];
-    const qi = q ? insetQuad(used, 0.008) : used;
+    const qi = auto && q ? insetQuad(used, 0.008) : used;
     const qp = qi.map(([x, y]) => [x * (w - 1), y * (h - 1)]);
     const [ow, oh] = ip.outputSize(qp, maxSide || (kind === 'book' && split ? 3200 : 2400));
     let flat = ip.warpQuad(img, qp, ow, oh);
