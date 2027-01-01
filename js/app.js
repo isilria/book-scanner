@@ -5,7 +5,7 @@ import { makePdf } from './pdf.js';
 import { zipParts, unzip } from './zip.js';
 import * as ocr from './ocr.js';
 
-export const VERSION = '0.1.2';
+export const VERSION = '0.1.3';
 const app = document.getElementById('app');
 const S = { screen: 'home', pid: null, project: null, pages: [], cur: 0, retakeShotId: null, updateReady: null };
 const prefs = Object.assign({ fontSize: 28, dark: false, rate: 1, multi: true }, JSON.parse(localStorage.getItem('bs-prefs') || '{}'));
@@ -88,6 +88,8 @@ const fmtDate = (t) => { const d = new Date(t); return `${d.getMonth() + 1}월 $
 let cleanup = null;
 async function go(screen, opts = {}) {
   if (cleanup) { const c = cleanup; cleanup = null; await c(); }
+  // 한 장도 안 찍고 나간 새 묶음은 지움(목록에 빈 게 쌓이지 않게)
+  if (S.screen === 'capture' && screen !== 'capture' && S.project && !(await db.listPages(S.project.id)).length) { await db.deleteProject(S.project.id); if (screen !== 'home') screen = 'home'; opts = { ...opts, pid: null }; S.project = null; }
   window.speechSynthesis?.cancel();
   freeUrls();
   Object.assign(S, { screen }, opts);
