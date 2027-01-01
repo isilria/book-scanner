@@ -5,7 +5,7 @@ import { makePdf } from './pdf.js';
 import { zipParts, unzip } from './zip.js';
 import * as ocr from './ocr.js';
 
-export const VERSION = '0.2.1';
+export const VERSION = '0.2.2';
 const app = document.getElementById('app');
 const S = { screen: 'home', pid: null, project: null, pages: [], cur: 0, retakeShotId: null, updateReady: null };
 const prefs = Object.assign({ fontSize: 28, dark: false, rate: 1, multi: true, sens: 'mid', theme: 'auto' }, JSON.parse(localStorage.getItem('bs-prefs') || '{}'));
@@ -72,7 +72,7 @@ async function reprocessShot(project, shot) {
 
 // ---------- 아이콘 ----------
 const I = {
-  gear: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v2.4M12 18.8v2.4M21.2 12h-2.4M5.2 12H2.8M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7M18.5 18.5l-1.7-1.7M7.2 7.2L5.5 5.5"/></svg>',
+  gear: '<svg viewBox="0 0 24 24" aria-hidden="true" style="stroke-width:1.7"><path d="M10.3 2.5h3.4l.5 2.6 1.8.8 2.2-1.5 2.4 2.4-1.5 2.2.8 1.8 2.6.5v3.4l-2.6.5-.8 1.8 1.5 2.2-2.4 2.4-2.2-1.5-1.8.8-.5 2.6h-3.4l-.5-2.6-1.8-.8-2.2 1.5-2.4-2.4 1.5-2.2-.8-1.8-2.6-.5v-3.4l2.6-.5.8-1.8-1.5-2.2 2.4-2.4 2.2 1.5 1.8-.8z"/><circle cx="12" cy="12" r="3"/></svg>',
   update: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.7"/><path d="M20 4v5h-5"/></svg>',
   back: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>',
   doc: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h6"/></svg>',
