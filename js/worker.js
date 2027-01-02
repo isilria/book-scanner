@@ -1,5 +1,6 @@
 // 무거운 그림 처리는 여기서 (화면이 멈추지 않게)
 import * as ip from './imgproc.js';
+import { dewarpBook, refineBook, traceBook, grayOf, isBook } from './book.js';
 
 function detect(img) {
   const s = Math.max(1, Math.round(Math.max(img.w, img.h) / 360));
@@ -21,6 +22,20 @@ self.onmessage = (e) => {
   const { id, rgba, w, h, quad, split, enhance, kind, maxSide } = e.data;
   try {
     const img = { data: new Uint8ClampedArray(rgba), w, h };
+    // 0.3 북스캔: 곡선 두 개로 휜 쪽 펴기
+    if (isBook(e.data.curve)) {
+      let curve = e.data.curve;
+      const G = grayOf(img.data, w, h, 640);
+      if (e.data.snap) curve = refineBook(G.g, G.w, G.h, curve, 0.03).r;
+      const dense = traceBook(G.g, G.w, G.h, curve, 0.03);
+      const outp = dewarpBook(img, curve, { maxSide: maxSide || 2400, split: split !== false, flip: !!e.data.flip, dense });
+      const res = outp.map(({ half, img }) => {
+        const im = enhance === 'none' ? img : ip.cleanEdges(ip.enhance(img, enhance || 'bw'));
+        return { half, w: im.w, h: im.h, rgba: im.data.buffer };
+      });
+      self.postMessage({ id, ok: true, curve, pages: res }, res.map((r) => r.rgba));
+      return;
+    }
     let q = quad || detect(img);
     const auto = !quad;
     const used = q || [[0, 0], [1, 0], [1, 1], [0, 1]];

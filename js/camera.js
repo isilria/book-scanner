@@ -1,5 +1,6 @@
 // 카메라 켜기·끄기, 한 장 찍기, 미리보기에서 종이 찾기·움직임 보기
 import { detectPaper, blockMeans } from './imgproc.js';
+import { bookFromQuad, refineBook, grayOf, FULL_QUAD } from './book.js';
 
 let stream = null;
 // 시험용 가짜 카메라(?fakecam=1): 그려 둔 책 그림을 살짝 흔들며 보여 주고, window.__turn()으로 넘기는 흉내
@@ -84,6 +85,26 @@ export function makeAnalyzer(video) {
     ctx.drawImage(video, 0, 0, w, h);
     const d = ctx.getImageData(0, 0, w, h).data;
     return detectPaper(d, w, h);
+  };
+  // 0.3 북스캔: 책 영역 찾기. mode 'fit' = 새로 찾고 가장자리에 붙이기, 'follow' = 지금 자리 근처만
+  const c2 = document.createElement('canvas');
+  const ctx2 = c2.getContext('2d', { willReadFrequently: true });
+  analyze.detectBook = (prev, mode = 'fit') => {
+    const vw = video.videoWidth, vh = video.videoHeight; if (!vw) return null;
+    const s = 360 / Math.max(vw, vh); const w = Math.round(vw * s), h = Math.round(vh * s);
+    if (c2.width !== w) { c2.width = w; c2.height = h; }
+    ctx2.drawImage(video, 0, 0, w, h);
+    const d = ctx2.getImageData(0, 0, w, h).data;
+    const G = grayOf(d, w, h, 360);
+    let base = prev, found = false;
+    if (mode === 'fit') {
+      const q = detectPaper(d, w, h);
+      if (q) { base = bookFromQuad(q, w / h); found = true; }
+      if (!base) base = bookFromQuad(FULL_QUAD, w / h);
+    }
+    if (!base) return null;
+    const r = refineBook(G.g, G.w, G.h, base, mode === 'fit' ? 0.12 : 0.04);
+    return { r: r.r, score: r.score, found };
   };
   return analyze;
 }

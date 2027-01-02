@@ -4,11 +4,12 @@ import { startCamera, stopCamera, grabFrame, makeAnalyzer } from './camera.js';
 import { makePdf } from './pdf.js';
 import { zipParts, unzip } from './zip.js';
 import * as ocr from './ocr.js';
+import { isBook, bookFromQuad, bookQuad, cloneBook, mixBook, bookDiff, moveBookPoint, smoothCurve, FULL_QUAD } from './book.js';
 
-export const VERSION = '0.2.2';
+export const VERSION = '0.3.0';
 const app = document.getElementById('app');
 const S = { screen: 'home', pid: null, project: null, pages: [], cur: 0, retakeShotId: null, updateReady: null };
-const prefs = Object.assign({ fontSize: 28, dark: false, rate: 1, multi: true, sens: 'mid', theme: 'auto' }, JSON.parse(localStorage.getItem('bs-prefs') || '{}'));
+const prefs = Object.assign({ fontSize: 28, dark: false, rate: 1, multi: true, sens: 'mid', theme: 'auto', hand: 'R' }, JSON.parse(localStorage.getItem('bs-prefs') || '{}'));
 function applyThemeDarkNow() { return prefs.theme === 'dark' || (prefs.theme === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches); }
 function applyTheme() {
   document.documentElement.dataset.theme = prefs.theme;
@@ -64,7 +65,9 @@ async function shotImageData(shot) {
 }
 async function reprocessShot(project, shot) {
   const data = await shotImageData(shot);
-  const r = await runWorker(data, { quad: shot.quad, rotate: shot.rotate || 0, kind: project.type, split: project.type === 'book' && shot.split !== false, enhance: project.enhance || 'bw' });
+  const r = isBook(shot.curve)
+    ? await runWorker(data, { curve: shot.curve, flip: !!shot.flip, kind: 'book', split: shot.split !== false, enhance: project.enhance || 'bw' })
+    : await runWorker(data, { quad: shot.quad, rotate: shot.rotate || 0, kind: project.type, split: project.type === 'book' && shot.split !== false, enhance: project.enhance || 'bw' });
   const pages = await encodePages(r.pages);
   await db.replacePagesOfShot(project.id, shot.id, pages);
   return pages;
@@ -74,6 +77,7 @@ async function reprocessShot(project, shot) {
 const I = {
   gear: '<svg viewBox="0 0 24 24" aria-hidden="true" style="stroke-width:1.7"><path d="M10.3 2.5h3.4l.5 2.6 1.8.8 2.2-1.5 2.4 2.4-1.5 2.2.8 1.8 2.6.5v3.4l-2.6.5-.8 1.8 1.5 2.2-2.4 2.4-2.2-1.5-1.8.8-.5 2.6h-3.4l-.5-2.6-1.8-.8-2.2 1.5-2.4-2.4 1.5-2.2-.8-1.8-2.6-.5v-3.4l2.6-.5.8-1.8-1.5-2.2 2.4-2.4 2.2 1.5 1.8-.8z"/><circle cx="12" cy="12" r="3"/></svg>',
   update: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.7"/><path d="M20 4v5h-5"/></svg>',
+  fit: '<svg viewBox="0 0 24 24" aria-hidden="true" style="width:28px;height:28px;stroke-width:2.2"><path d="M4 9V5h4M20 9V5h-4M4 15v4h4M20 15v4h-4"/><rect x="8" y="8" width="8" height="8" rx="1"/></svg>',
   back: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>',
   doc: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h6"/></svg>',
   book: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5c3-1 6-1 9 1 3-2 6-2 9-1v14c-3-1-6-1-9 1-3-2-6-2-9-1z"/><path d="M12 6v14"/></svg>',
@@ -157,15 +161,23 @@ async function renderHome() {
 
 // ================= 찍기 화면 =================
 const SENS = { low: { move: 14, still: 3.5, hold: 900 }, mid: { move: 10, still: 4.5, hold: 650 }, high: { move: 8, still: 5.5, hold: 500 } };
-const FULL_REGION = [[0.08, 0.1], [0.92, 0.1], [0.92, 0.9], [0.08, 0.9]];
-const quadSize = (q, w, h) => {
-  const d = (a, b) => Math.hypot((a[0] - b[0]) * w, (a[1] - b[1]) * h);
-  return [(d(q[0], q[1]) + d(q[3], q[2])) / 2, (d(q[0], q[3]) + d(q[1], q[2])) / 2];
+const FULL_REGION = FULL_QUAD;
+const quadWideOf = (q, aspect) => {
+  const d = (a, b) => Math.hypot((a[0] - b[0]) * aspect, a[1] - b[1]);
+  return (d(q[0], q[1]) + d(q[3], q[2])) >= (d(q[0], q[3]) + d(q[1], q[2])) * 0.95;
 };
+// 0.2까지 찍은 장(네 점 + 돌리기) → 0.3 책 영역과 뒤집기
+function legacyBook(shot) {
+  const q = shot.quad || FULL_REGION, aspect = (shot.w || 4) / (shot.h || 3);
+  const wide = quadWideOf(q, aspect), rot = shot.rotate || 0;
+  return { curve: bookFromQuad(q, aspect), flip: wide ? rot === 2 : rot === 1 };
+}
+function lastThumbHtml(p) { return p ? `<img src="${url(p.thumb)}" alt="">` : ''; }
 async function renderCapture() {
   const P = S.project, book = P.type === 'book';
   const lastPage = S.pages[S.pages.length - 1];
-  app.innerHTML = `<div class="screen capture ${book ? 'book' : 'scan'}">
+  const locked = () => (book ? S.project.lock !== false : !!S.scanLock);
+  app.innerHTML = `<div class="screen capture ${book ? 'book' : 'scan'} hand-${prefs.hand === 'L' ? 'L' : 'R'}">
     <div class="cam">
       <video playsinline muted autoplay></video>
       <div class="region-layer"></div>
@@ -174,25 +186,23 @@ async function renderCapture() {
         <span class="cam-pill strong">${book ? '북스캔' : '일반 스캔'}</span>
         ${S.retakeShotId ? '<span class="cam-pill warn">다시 찍기</span>' : ''}
         <span class="grow"></span>
-        <button class="cam-fit" data-act="fit">자동 맞추기</button>
+        ${book ? `<button class="toggle sm" data-act="t-split" aria-pressed="${P.split !== false}">두 쪽 나누기 ${P.split !== false ? '켬' : '끔'}</button>`
+    : `<div class="seg dark sm"><button data-act="one" aria-pressed="${!prefs.multi}">한 장</button><button data-act="multi" aria-pressed="${prefs.multi}">여러 장</button></div>`}
       </div>
       <div class="cam-status"><span>카메라를 켜고 있어요</span></div>
       <div class="flash"></div>
     </div>
     <div class="cam-controls">
-      ${book ? `
-        <button class="toggle" data-act="t-auto" aria-pressed="${P.auto !== false}">자동 찍기 ${P.auto !== false ? '켬' : '끔'}</button>
-        <button class="toggle" data-act="t-split" aria-pressed="${P.split !== false}">두 쪽 나누기 ${P.split !== false ? '켬' : '끔'}</button>
-        <span class="saved-count">${P.count || 0}쪽<br>저장됨</span>
-        <button class="shutter" data-act="shoot" aria-label="지금 찍기"></button>
-        <button class="last-thumb" data-act="cap-result" ${lastPage ? '' : 'disabled'}><span class="lt-img">${lastPage ? `<img src="${url(lastPage.thumb)}" alt="">` : ''}</span><span>다 찍었어요</span></button>
-        <button class="rest" data-act="cap-back">쉬기 · 저장됨</button>
-      ` : `
-        <div class="seg dark"><button data-act="one" aria-pressed="${!prefs.multi}">한 장</button><button data-act="multi" aria-pressed="${prefs.multi}">여러 장</button></div>
-        <div class="tray ${prefs.multi ? '' : 'hidden'}">${S.pages.slice(-3).map((p) => `<img src="${url(p.thumb)}" alt="">`).join('')}<span>${S.pages.length}장 찍음</span></div>
-        <button class="shutter" data-act="shoot" aria-label="지금 찍기"></button>
-        <button class="done-btn" data-act="cap-done" ${S.pages.length ? '' : 'disabled'}>완료</button>
-      `}
+      <div class="c-left">
+        ${book ? `<button class="last-thumb" data-act="cap-fix" aria-label="방금 찍은 쪽 고치기" ${lastPage ? '' : 'disabled'}><span class="lt-img">${lastThumbHtml(lastPage)}</span></button>
+          <button class="c-finish" data-act="cap-result" ${lastPage ? '' : 'disabled'}><span class="saved-count">${P.count || 0}쪽</span><span>다 찍었어요</span></button>`
+    : `<span class="last-thumb"><span class="lt-img">${lastThumbHtml(lastPage)}</span></span><span class="c-finish"><span class="saved-count">${S.pages.length}장</span><span>찍었어요</span></span>`}
+      </div>
+      <button class="toggle c-lock" data-act="t-lock" aria-pressed="${locked()}">${locked() ? '영역 고정' : '영역 따라가기'}</button>
+      ${book ? `<button class="toggle c-auto" data-act="t-auto" aria-pressed="${P.auto !== false}">자동 찍기 ${P.auto !== false ? '켬' : '끔'}</button>`
+    : `<button class="done-btn c-auto" data-act="cap-done" ${S.pages.length ? '' : 'disabled'}>완료</button>`}
+      <div class="c-fit"><button class="fit-btn" data-act="fit" aria-label="자동 맞추기">${I.fit}</button><span>맞추기</span></div>
+      <button class="shutter" data-act="shoot" aria-label="지금 찍기"></button>
     </div>
   </div>`;
   const video = app.querySelector('video'), layer = app.querySelector('.region-layer'), status = app.querySelector('.cam-status span');
@@ -204,26 +214,34 @@ async function renderCapture() {
     return;
   }
   const analyze = makeAnalyzer(video);
-  // 스캔 영역: 북스캔은 책마다 기억, 일반 스캔은 종이마다 자동으로 따라감
-  let region = book ? (P.region || null) : (S.scanRegion || null);
+  const aspect = () => (video.videoWidth || 3) / (video.videoHeight || 4);
+  // 스캔 영역: 북스캔은 책마다 기억(곡선 두 개 + 가운데), 일반 스캔은 네 모서리
+  let region = book ? (isBook(P.region) ? P.region : P.region ? bookFromQuad(P.region, aspect()) : null) : (S.scanRegion || null);
+  const fallback = () => (book ? bookFromQuad(FULL_REGION, aspect()) : FULL_REGION);
   let lastDrag = 0, saveTimer = 0, anim = 0;
-  const editor = makeRegionEditor(layer, video, () => region || FULL_REGION, (q) => {
-    region = q; lastDrag = Date.now();
-    if (book) { clearTimeout(saveTimer); saveTimer = setTimeout(async () => { S.project = await db.touchProject(P.id, { region }); }, 500); } else S.scanRegion = q;
-  });
-  const moveTo = (q) => {
+  const saveRegion = (r) => { if (book) { clearTimeout(saveTimer); saveTimer = setTimeout(async () => { S.project = await db.touchProject(P.id, { region: r }); }, 400); } else S.scanRegion = r; };
+  const editor = makeRegionEditor(layer, video, () => region || fallback(), (r) => { region = r; lastDrag = Date.now(); saveRegion(r); });
+  const moveTo = (target, ms = 260) => {
     cancelAnimationFrame(anim);
-    const from = (region || FULL_REGION).map((p) => p.slice()), t0 = performance.now();
+    const from = region || fallback(), t0 = performance.now();
     const step = (t) => {
-      const k = Math.min(1, (t - t0) / 260), e = 1 - Math.pow(1 - k, 3);
-      region = from.map((p, i) => [p[0] + (q[i][0] - p[0]) * e, p[1] + (q[i][1] - p[1]) * e]); editor.draw();
-      if (k < 1) anim = requestAnimationFrame(step); else { if (book) db.touchProject(P.id, { region: q }).then((p) => { S.project = p; }); else S.scanRegion = q; }
+      const k = Math.min(1, (t - t0) / ms), e = 1 - Math.pow(1 - k, 3);
+      region = book ? mixBook(from, target, e) : from.map((p, i) => [p[0] + (target[i][0] - p[0]) * e, p[1] + (target[i][1] - p[1]) * e]);
+      editor.draw();
+      if (k < 1) anim = requestAnimationFrame(step); else { region = target; saveRegion(target); }
     };
     anim = requestAnimationFrame(step);
   };
   S._fit = () => {
+    lastDrag = Date.now();
+    if (book) {
+      const res = analyze.detectBook(region || fallback(), 'fit');
+      if (res && (res.found || res.score > 0.35)) { moveTo(res.r); toast(res.found ? '책 테두리에 맞췄어요. 어긋난 곳은 초록 점을 끌어 고쳐요' : '가까운 가장자리에 붙였어요. 어긋난 곳은 초록 점을 끌어 고쳐요', 2600); }
+      else toast('책 테두리를 찾지 못했어요. 초록 점을 끌어 직접 맞춰 주세요', 3000);
+      return;
+    }
     const q = analyze.detect();
-    if (q) { moveTo(q); toast('종이 테두리에 맞췄어요. 모서리를 끌어 고칠 수 있어요'); lastDrag = Date.now(); }
+    if (q) { moveTo(q); toast('종이 테두리에 맞췄어요. 모서리를 끌어 고칠 수 있어요'); }
     else toast('테두리를 찾지 못했어요. 초록 동그라미를 끌어 직접 맞춰 주세요', 3000);
   };
   let ready = false, busy = false, armed = false, stillSince = 0;
@@ -231,24 +249,33 @@ async function renderCapture() {
   const sens = () => SENS[prefs.sens] || SENS.mid;
   editor.draw();
   const timer = setInterval(() => {
-    if (busy || document.hidden) return;
+    if (busy || document.hidden || S.fixOpen) return;
     const r = analyze(); if (!r) return;
     const now = Date.now();
     if (!ready) {
       if (r.bright > 14 && now - t0 > 700) {
-        ready = true;
-        if (!region) { const q = analyze.detect(); if (q) moveTo(q); else { region = FULL_REGION.map((p) => p.slice()); editor.draw(); } }
+        ready = true; editor.draw();
+        if (!region) {
+          if (book) { const res = analyze.detectBook(null, 'fit'); if (res && (res.found || res.score > 0.5)) moveTo(res.r); else { region = fallback(); editor.draw(); } }
+          else { const q = analyze.detect(); if (q) moveTo(q); else { region = FULL_REGION.map((p) => p.slice()); editor.draw(); } }
+        }
       } else { setStatus('카메라를 켜고 있어요'); return; }
     }
-    // 일반 스캔: 같은 테두리가 세 번 이어 잡히면 부드럽게 따라감(직접 끈 뒤 4초는 그대로)
-    if (!book && now - lastDetect > 450 && now - lastDrag > 4000 && !editor.dragging()) {
-      lastDetect = now; const q = analyze.detect();
-      if (q) { recent.push(q); if (recent.length > 3) recent.shift(); } else recent.length = 0;
-      if (recent.length === 3 && recent.every((a) => quadDiff(a, recent[2]) < 0.03) && quadDiff(region || FULL_REGION, recent[2]) > 0.02) moveTo(recent[2]);
+    // 영역 따라가기: 북스캔은 지금 자리 근처의 가장자리만 살짝, 일반 스캔은 같은 테두리가 세 번 이어 잡히면
+    if (!locked() && now - lastDetect > (book ? 600 : 450) && now - lastDrag > 3000 && !editor.dragging()) {
+      lastDetect = now;
+      if (book) {
+        const res = analyze.detectBook(region || fallback(), 'follow');
+        if (res && res.score > 0.5) { const dv = bookDiff(res.r, region || fallback()); if (dv > 0.006 && dv < 0.08) moveTo(res.r, 180); }
+      } else {
+        const q = analyze.detect();
+        if (q) { recent.push(q); if (recent.length > 3) recent.shift(); } else recent.length = 0;
+        if (recent.length === 3 && recent.every((a) => quadDiff(a, recent[2]) < 0.03) && quadDiff(region || FULL_REGION, recent[2]) > 0.02) moveTo(recent[2]);
+      }
     }
     if (!book) { setStatus('초록 테두리 안이 찍혀요. 모서리를 끌어 고칠 수 있어요'); return; }
     const auto = S.project.auto !== false, sv = sens();
-    if (!S.pages.length) { setStatus('초록 테두리를 책 네 모서리에 맞추고 동그란 버튼을 눌러 주세요'); return; }
+    if (!S.pages.length) { setStatus('초록 점을 책 가장자리에 맞추고 동그란 버튼을 눌러 주세요'); return; }
     if (!auto) { setStatus('동그란 버튼을 눌러 찍어요'); return; }
     if (editor.dragging() || now - lastDrag < 1500) { stillSince = 0; setStatus('테두리를 맞추고 있어요'); return; }
     if (r.motion > sv.move) { armed = true; stillSince = 0; setStatus('넘기는 중이에요'); return; }
@@ -258,7 +285,8 @@ async function renderCapture() {
   }, 200);
   const onResize = () => editor.draw();
   window.addEventListener('resize', onResize);
-  cleanup = () => { clearInterval(timer); cancelAnimationFrame(anim); clearTimeout(saveTimer); window.removeEventListener('resize', onResize); stopCamera(); S._fit = null; S._shoot = null; };
+  S._redrawRegion = onResize;
+  cleanup = () => { clearInterval(timer); cancelAnimationFrame(anim); clearTimeout(saveTimer); window.removeEventListener('resize', onResize); stopCamera(); S._fit = null; S._shoot = null; S._redrawRegion = null; };
 
   async function shoot() {
     if (busy) return;
@@ -282,12 +310,18 @@ async function renderCapture() {
       freeCanvas(canvas);
       const Pp = S.project;
       const split = book && Pp.split !== false;
-      const quad = (region || FULL_REGION).map((p) => p.slice());
-      let rotate = 0;
-      if (book) { const [qw, qh] = quadSize(quad, w, h); rotate = Pp.rotate != null ? Pp.rotate : (qh > qw * 1.05 ? 3 : 0); }
-      const r = await runWorker(data, { quad, rotate, kind: Pp.type, split, enhance: Pp.enhance || 'bw' });
-      const pages = await encodePages(r.pages);
-      const shot = { id: db.uid(), blob: orig, w, h, quad, auto: false, rotate, split, createdAt: Date.now() };
+      let shot, pages;
+      if (book) {
+        const curve = cloneBook(region || fallback()), flip = !!Pp.flip;
+        const r = await runWorker(data, { curve, snap: true, flip, kind: 'book', split, enhance: Pp.enhance || 'bw' });
+        pages = await encodePages(r.pages);
+        shot = { id: db.uid(), blob: orig, w, h, curve: r.curve, quad: bookQuad(r.curve), flip, split, auto: false, createdAt: Date.now() };
+      } else {
+        const quad = (region || FULL_REGION).map((p) => p.slice());
+        const r = await runWorker(data, { quad, rotate: 0, kind: Pp.type, split: false, enhance: Pp.enhance || 'bw' });
+        pages = await encodePages(r.pages);
+        shot = { id: db.uid(), blob: orig, w, h, quad, auto: false, rotate: 0, split: false, createdAt: Date.now() };
+      }
       const replacing = S.retakeShotId;
       await db.saveShot(Pp.id, shot, pages, replacing);
       S.project = await db.getProject(Pp.id); S.pages = await db.listPages(Pp.id);
@@ -307,49 +341,149 @@ async function renderCapture() {
   S._shoot = shoot;
 }
 function quadDiff(a, b) { let m = 0; for (let i = 0; i < 4; i++) m = Math.max(m, Math.abs(a[i][0] - b[i][0]), Math.abs(a[i][1] - b[i][1])); return m; }
-// 미리보기 위에서 네 모서리를 끌어 스캔 영역 맞추기
-function makeRegionEditor(layer, video, get, set) {
-  layer.innerHTML = `<svg class="rg-svg" aria-hidden="true"><path class="rg-dim" fill-rule="evenodd"/><polygon class="rg-line"/></svg>${[0, 1, 2, 3].map((i) => `<div class="rg-handle" data-h="${i}" role="slider" aria-label="스캔 영역 모서리 ${i + 1}" tabindex="0"></div>`).join('')}`;
-  const svg = layer.querySelector('svg'), dim = layer.querySelector('.rg-dim'), line = layer.querySelector('.rg-line'), hs = [...layer.querySelectorAll('.rg-handle')];
-  let drag = -1;
+// 미리보기(동영상·사진) 위에서 점을 끌어 영역 맞추기. 북스캔은 점 10개(위·아래 곡선 + 가운데), 일반 스캔은 네 모서리
+const BOOK_KEYS = ['A0', 'A1', 'A2', 'A3', 'A4', 'B0', 'B1', 'B2', 'B3', 'B4'];
+function makeRegionEditor(layer, media, get, set) {
+  let built = null, drag = null;
+  const hs = () => [...layer.querySelectorAll('.rg-handle')];
+  function build() {
+    const b = isBook(get()); if (built === b) return; built = b;
+    const keys = b ? BOOK_KEYS : ['0', '1', '2', '3'];
+    layer.innerHTML = `<svg class="rg-svg" aria-hidden="true"><path class="rg-dim" fill-rule="evenodd"/><path class="rg-line"/>${b ? '<line class="rg-gutter"/>' : ''}</svg>${keys.map((k, i) => {
+      const cls = b ? (k[1] === '1' || k[1] === '3' ? ' mini' : k[1] === '2' ? ' mid' : '') : '';
+      return `<div class="rg-handle${cls}" data-h="${k}" role="slider" aria-label="${b ? `초록 점 ${i + 1}` : `스캔 영역 모서리 ${i + 1}`}" tabindex="0"></div>`;
+    }).join('')}`;
+  }
   const box = () => {
-    const r = layer.getBoundingClientRect(), vw = video.videoWidth || 3, vh = video.videoHeight || 4;
+    const r = layer.getBoundingClientRect(), vw = media.videoWidth || media.naturalWidth || 3, vh = media.videoHeight || media.naturalHeight || 4;
     const s = Math.min(r.width / vw, r.height / vh), w = vw * s, h = vh * s;
     return { W: r.width, H: r.height, x: (r.width - w) / 2, y: (r.height - h) / 2, w, h, left: r.left, top: r.top };
   };
+  const ptOf = (r, k) => (isBook(r) ? r[k[0]][+k[1]] : r[+k]);
   function draw() {
-    const b = box(), q = get();
-    svg.setAttribute('viewBox', `0 0 ${b.W} ${b.H}`);
-    const pts = q.map(([x, y]) => [b.x + x * b.w, b.y + y * b.h]);
-    hs.forEach((h, i) => { h.style.transform = `translate(${pts[i][0]}px, ${pts[i][1]}px)`; });
-    line.setAttribute('points', pts.map((p) => p.join(',')).join(' '));
-    dim.setAttribute('d', `M0 0H${b.W}V${b.H}H0Z M${pts.map((p) => p.join(' ')).join(' L')} Z`);
+    build();
+    const b = box(), r = get(), P = ([x, y]) => [b.x + x * b.w, b.y + y * b.h];
+    const svg = layer.querySelector('svg'); svg.setAttribute('viewBox', `0 0 ${b.W} ${b.H}`);
+    const outline = isBook(r) ? smoothCurve(r.A).concat(smoothCurve(r.B).reverse()).map(P) : r.map(P);
+    const d = 'M' + outline.map((p) => p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' L') + ' Z';
+    layer.querySelector('.rg-line').setAttribute('d', d);
+    layer.querySelector('.rg-dim').setAttribute('d', `M0 0H${b.W}V${b.H}H0Z ${d}`);
+    if (isBook(r)) { const g = layer.querySelector('.rg-gutter'), a = P(r.A[2]), c = P(r.B[2]); g.setAttribute('x1', a[0]); g.setAttribute('y1', a[1]); g.setAttribute('x2', c[0]); g.setAttribute('y2', c[1]); }
+    hs().forEach((h) => { const p = P(ptOf(r, h.dataset.h)); h.style.transform = `translate(${p[0]}px, ${p[1]}px)`; });
   }
-  layer.addEventListener('pointerdown', (e) => { const h = e.target.closest('.rg-handle'); if (!h) return; drag = +h.dataset.h; h.setPointerCapture(e.pointerId); h.classList.add('on'); e.preventDefault(); });
-  layer.addEventListener('pointermove', (e) => {
-    if (drag < 0) return; const b = box();
-    const q = get().map((p) => p.slice());
-    q[drag] = [Math.min(1, Math.max(0, (e.clientX - b.left - b.x) / b.w)), Math.min(1, Math.max(0, (e.clientY - b.top - b.y) / b.h))];
-    set(q); draw();
-  });
-  const end = () => { if (drag >= 0) { hs[drag].classList.remove('on'); drag = -1; } };
+  const moveTo = (k, p) => {
+    const r = get();
+    if (isBook(r)) set(moveBookPoint(r, k[0], +k[1], p));
+    else { const q = r.map((v) => v.slice()); q[+k] = [Math.min(1, Math.max(0, p[0])), Math.min(1, Math.max(0, p[1]))]; set(q); }
+    draw();
+  };
+  layer.addEventListener('pointerdown', (e) => { const h = e.target.closest('.rg-handle'); if (!h) return; drag = h.dataset.h; h.setPointerCapture(e.pointerId); h.classList.add('on'); e.preventDefault(); });
+  layer.addEventListener('pointermove', (e) => { if (drag == null) return; const b = box(); moveTo(drag, [(e.clientX - b.left - b.x) / b.w, (e.clientY - b.top - b.y) / b.h]); });
+  const end = () => { if (drag != null) { hs().forEach((h) => h.classList.remove('on')); drag = null; } };
   layer.addEventListener('pointerup', end); layer.addEventListener('pointercancel', end);
   layer.addEventListener('keydown', (e) => {
     const h = e.target.closest('.rg-handle'); if (!h) return;
     const d = { ArrowLeft: [-0.01, 0], ArrowRight: [0.01, 0], ArrowUp: [0, -0.01], ArrowDown: [0, 0.01] }[e.key]; if (!d) return;
-    const i = +h.dataset.h, q = get().map((p) => p.slice());
-    q[i] = [Math.min(1, Math.max(0, q[i][0] + d[0])), Math.min(1, Math.max(0, q[i][1] + d[1]))]; set(q); draw(); e.preventDefault();
+    const p = ptOf(get(), h.dataset.h); moveTo(h.dataset.h, [p[0] + d[0], p[1] + d[1]]); e.preventDefault();
   });
-  return { draw, dragging: () => drag >= 0 };
+  return { draw, dragging: () => drag != null };
 }
 function updateCaptureCounts(newPages) {
-  const P = S.project;
-  const sc = app.querySelector('.saved-count'); if (sc) sc.innerHTML = `${P.count}쪽<br>저장됨`;
+  const P = S.project, book = P.type === 'book';
+  const sc = app.querySelector('.saved-count'); if (sc) sc.textContent = book ? `${P.count}쪽` : `${S.pages.length}장`;
   const lt = app.querySelector('.last-thumb');
-  if (lt) { lt.disabled = false; lt.querySelector('.lt-img').innerHTML = `<img src="${url(newPages[newPages.length - 1].thumb)}" alt="">`; }
-  const tray = app.querySelector('.tray');
-  if (tray) tray.innerHTML = `${S.pages.slice(-3).map((p) => `<img src="${url(p.thumb)}" alt="">`).join('')}<span>${S.pages.length}장 찍음</span>`;
+  if (lt) { lt.disabled = false; lt.querySelector('.lt-img').innerHTML = lastThumbHtml(newPages[newPages.length - 1]); }
+  const fin = app.querySelector('.c-finish'); if (fin) fin.disabled = false;
   const done = app.querySelector('.done-btn'); if (done) done.disabled = !S.pages.length;
+}
+
+// ---------- 휜 쪽 고치기 (북스캔 한 장) ----------
+async function bookFixer(shotId, from) {
+  const shot = await db.getShot(shotId); if (!shot) return;
+  const P = S.project;
+  let curve, flip;
+  if (isBook(shot.curve)) { curve = cloneBook(shot.curve); flip = !!shot.flip; } else ({ curve, flip } = legacyBook(shot));
+  const shotPages = S.pages.filter((p) => p.shotId === shotId);
+  const idx = shotPages.map((p) => S.pages.indexOf(p) + 1);
+  const name = idx.length > 1 ? `${idx[0]}~${idx[idx.length - 1]}쪽` : idx.length ? `${idx[0]}쪽` : '이 장';
+  let changed = !isBook(shot.curve), preview = null, mode = 'after', busyFx = false;
+  S.fixOpen = true;
+  const ov = document.createElement('div'); ov.className = `fix-screen hand-${prefs.hand === 'L' ? 'L' : 'R'}`;
+  ov.innerHTML = `<div class="fx-main">
+      <div class="fx-head">${iconBtn('fx-back', I.back, '닫기', 'data-dark="1"')}<span>${name} 고치기</span></div>
+      <div class="fx-stage"><img class="fx-photo" alt=""><div class="region-layer"></div><div class="fx-after"></div></div>
+    </div>
+    <div class="fx-side">
+      <div class="seg dark fx-seg"><button data-fx="before" aria-pressed="false">펴기 전 · 점 고치기</button><button data-fx="after" aria-pressed="true">펴기 후</button></div>
+      <p class="fx-hint"></p>
+      <div class="fx-btns"><button class="pill ghost" data-fx="retake">다시 찍기</button><button class="pill mint" data-fx="ok">${from === 'capture' ? '좋아요, 계속 찍기' : '좋아요'}</button></div>
+    </div>`;
+  document.body.appendChild(ov);
+  requestAnimationFrame(() => ov.classList.add('show'));
+  const img = ov.querySelector('.fx-photo'), layer = ov.querySelector('.region-layer'), after = ov.querySelector('.fx-after'), hint = ov.querySelector('.fx-hint');
+  img.src = url(shot.blob);
+  const editor = makeRegionEditor(layer, img, () => curve, (c) => { curve = c; changed = true; });
+  img.onload = () => editor.draw();
+  const onResize = () => editor.draw(); window.addEventListener('resize', onResize);
+  const showImgs = (srcs) => { after.innerHTML = srcs.map((s) => `<img src="${s}" alt="">`).join(''); };
+  async function renderPreview() {
+    if (!changed || (preview && bookDiff(preview.curve, curve) < 1e-9)) return;
+    busyFx = true; after.innerHTML = '<span class="fx-wait">펴는 중이에요</span>';
+    try {
+      const data = await shotImageData(shot);
+      const r = await runWorker(data, { curve: cloneBook(curve), flip, kind: 'book', split: shot.split !== false && P.split !== false, enhance: P.enhance || 'bw' });
+      const srcs = [];
+      for (const p of r.pages) {
+        const c = document.createElement('canvas'); c.width = p.w; c.height = p.h;
+        c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(p.rgba), p.w, p.h), 0, 0);
+        srcs.push(url(await toBlob(c, 'image/jpeg', 0.8))); freeCanvas(c);
+      }
+      preview = { curve: cloneBook(curve), pages: r.pages };
+      if (mode === 'after') showImgs(srcs);
+      preview.srcs = srcs;
+    } catch (err) { after.innerHTML = `<span class="fx-wait">펴지 못했어요: ${esc(err.message || err)}</span>`; }
+    finally { busyFx = false; }
+  }
+  function setMode(m) {
+    mode = m;
+    ov.querySelectorAll('[data-fx="before"],[data-fx="after"]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.fx === m));
+    ov.classList.toggle('after', m === 'after');
+    if (m === 'before') { hint.textContent = '초록 점을 책 가장자리에 맞추면 그 모양대로 펴요. 가운데 점은 책 가운데 접힌 곳에 맞춰요.'; requestAnimationFrame(() => editor.draw()); }
+    else {
+      hint.textContent = '휜 줄을 곧게 폈어요. 어색하면 "펴기 전"에서 초록 점을 끌어 고쳐요.';
+      if (changed && !(preview && bookDiff(preview.curve, curve) < 1e-9)) renderPreview();
+      else if (preview?.srcs) showImgs(preview.srcs);
+      else showImgs(shotPages.map((p) => url(p.img)));
+    }
+  }
+  setMode('after');
+  const close = () => { window.removeEventListener('resize', onResize); S.fixOpen = false; ov.classList.remove('show'); setTimeout(() => ov.remove(), 240); };
+  ov.addEventListener('click', async (e) => {
+    const f = e.target.closest('[data-fx]')?.dataset.fx || (e.target.closest('[data-act="fx-back"]') ? 'back' : null); if (!f || busyFx) return;
+    if (f === 'before' || f === 'after') return setMode(f);
+    if (f === 'back') return close();
+    if (f === 'retake') { close(); return go('capture', { retakeShotId: shotId }); }
+    if (f === 'ok') {
+      if (!changed) return close();
+      const pr = progress('다시 정리하는 중');
+      try {
+        let pagesRaw;
+        if (preview && bookDiff(preview.curve, curve) < 1e-9) pagesRaw = preview.pages;
+        else { const data = await shotImageData(shot); pagesRaw = (await runWorker(data, { curve: cloneBook(curve), flip, kind: 'book', split: shot.split !== false && P.split !== false, enhance: P.enhance || 'bw' })).pages; }
+        shot.curve = cloneBook(curve); shot.quad = bookQuad(curve); shot.flip = flip;
+        await db.importProject(S.project, [shot], []);
+        const pages = await encodePages(pagesRaw);
+        await db.replacePagesOfShot(S.project.id, shot.id, pages);
+        // 다음 장부터도 이 모양으로
+        if (from === 'capture') S.project = await db.touchProject(S.project.id, { region: cloneBook(curve) });
+      } catch (err) { toast('다시 정리하지 못했어요: ' + (err.message || err)); }
+      finally { pr.close(); }
+      close();
+      S.pages = await db.listPages(S.project.id);
+      if (from === 'capture') { updateCaptureCounts(S.pages.slice(-1)); toast('고쳤어요'); }
+      else await go(S.screen);
+    }
+  });
 }
 
 // ================= 일반 스캔 내보내기 =================
@@ -457,8 +591,8 @@ function speakFrom(i) {
 function pageMenu(index) {
   const P = S.project, p = S.pages[index], book = P.type === 'book';
   const b = balloon({ title: `${index + 1}${book ? '쪽' : '번째 장'}`, wide: true, html: `<div class="pm-preview"><img src="${url(p.img)}" alt=""></div>`, actions: [
-    { label: '모서리 고치기', onClick: () => { cornerEditor(p); } },
-    { label: book ? '책 전체 돌리기' : '돌리기', onClick: async () => { if (book) await rotateBook(p); else await rotateShot(p); } },
+    { label: book ? '휜 쪽·모서리 고치기' : '모서리 고치기', onClick: () => { if (book) bookFixer(p.shotId, 'result'); else cornerEditor(p); } },
+    { label: book ? '책 전체 뒤집기' : '돌리기', onClick: async () => { if (book) await rotateBook(); else await rotateShot(p); } },
     ...(!book ? [{ label: '앞으로', onClick: async () => { await movePage(index, -1); } }, { label: '뒤로', onClick: async () => { await movePage(index, 1); } }] : []),
     { label: '지우기', kind: 'danger', onClick: async () => {
       if (await ask('이 장을 지울까요?', '<p>지우면 되돌릴 수 없어요.</p>', '지우기', 'danger')) { await db.deletePage(p); toast('지웠어요'); await go(S.screen, { cur: Math.max(0, index - 1) }); }
@@ -480,15 +614,22 @@ async function rotateShot(p) {
   try { await db.importProject(S.project, [shot], []); await reprocessShot(S.project, shot); } finally { pr.close(); }
   await go(S.screen);
 }
-async function rotateBook(p) {
-  const P = S.project, first = await db.getShot(p.shotId);
-  const r = (((P.rotate != null ? P.rotate : first.rotate) || 0) + 1) % 4;
-  S.project = await db.touchProject(P.id, { rotate: r });
+async function rotateBook() {
+  // 책이 거꾸로 나왔을 때: 모든 장을 뒤집고(위아래·좌우 쪽 순서) 다음 장도 그렇게
+  const P = S.project;
+  S.project = await db.touchProject(P.id, { flip: !P.flip });
   const shots = await db.getAllShots(P.id);
   const pr = progress('책 전체 돌리는 중');
-  try { for (let k = 0; k < shots.length; k++) { pr.set(k / shots.length, `${k + 1} / ${shots.length}장`); shots[k].rotate = r; await db.importProject(S.project, [shots[k]], []); await reprocessShot(S.project, shots[k]); } }
-  finally { pr.close(); }
-  toast('다음에 찍는 쪽도 이 방향으로 돌려요');
+  try {
+    for (let k = 0; k < shots.length; k++) {
+      pr.set(k / shots.length, `${k + 1} / ${shots.length}장`);
+      const sh = shots[k];
+      if (!isBook(sh.curve)) { const lb = legacyBook(sh); sh.curve = lb.curve; sh.quad = bookQuad(lb.curve); sh.flip = lb.flip; }
+      sh.flip = !sh.flip;
+      await db.importProject(S.project, [sh], []); await reprocessShot(S.project, sh);
+    }
+  } finally { pr.close(); }
+  toast('뒤집었어요. 다음에 찍는 쪽도 이 방향이에요', 2600);
   await go(S.screen);
 }
 async function cornerEditor(p) {
@@ -625,6 +766,7 @@ document.addEventListener('click', (e) => {
   prefs[c.dataset.set] = c.dataset.v; savePrefs();
   c.parentElement.querySelectorAll('[data-set]').forEach((x) => x.setAttribute('aria-pressed', x === c));
   if (c.dataset.set === 'theme') { applyTheme(); if (S.screen !== 'capture') go(S.screen); }
+  if (c.dataset.set === 'hand') { const sc = document.querySelector('.screen.capture'); if (sc) { sc.classList.toggle('hand-L', c.dataset.v === 'L'); sc.classList.toggle('hand-R', c.dataset.v !== 'L'); S._redrawRegion?.(); } }
 });
 async function settings() {
   const info = await db.storageInfo();
@@ -634,6 +776,7 @@ async function settings() {
     <div class="set-row"><b>쓰는 공간</b><span>${mb(info.usage)} / 쓸 수 있는 공간 ${mb(info.quota)}</span></div>
     <div class="set-row"><b>오래 보관</b><span>${info.persisted ? '켜져 있어요. 사파리가 마음대로 지우지 않아요.' : standalone ? '아직 허락받지 못했어요. 가끔 백업해 두세요.' : '홈 화면에 추가해서 열면 더 안전하게 보관돼요. (공유 버튼 › 홈 화면에 추가)'}</span></div>
     <div class="set-row"><b>화면</b><div class="chips">${[['auto', '기기 따라'], ['light', '밝게'], ['dark', '어둡게']].map(([v, l]) => `<button class="chip" data-set="theme" data-v="${v}" aria-pressed="${prefs.theme === v}">${l}</button>`).join('')}</div></div>
+    <div class="set-row"><b>찍는 손</b><span>찍기·맞추기 버튼을 찍는 손 엄지 쪽에 모아요</span><div class="chips">${[['R', '오른손'], ['L', '왼손']].map(([v, l]) => `<button class="chip" data-set="hand" data-v="${v}" aria-pressed="${(prefs.hand || 'R') === v}">${l}</button>`).join('')}</div></div>
     <div class="set-row"><b>자동 찍기 민감도</b><span>손이 멈춘 걸 얼마나 빨리 알아챌지 골라요</span><div class="chips">${[['low', '느긋하게'], ['mid', '보통'], ['high', '빠르게']].map(([v, l]) => `<button class="chip" data-set="sens" data-v="${v}" aria-pressed="${prefs.sens === v}">${l}</button>`).join('')}</div></div>
     <div class="set-row"><b>버전</b><span>${VERSION}</span></div>`, actions: [
     { label: '백업 불러오기', onClick: () => { backupImport(); } },
@@ -683,6 +826,15 @@ app.addEventListener('click', async (e) => {
     case 'cap-back': if (!S.retakeShotId && S.pages.length) toast('찍은 건 저장돼 있어요. 언제든 이어서 찍을 수 있어요', 2600);
       return go(S.retakeShotId ? (S.project.type === 'book' ? 'result' : 'export') : 'home', { retakeShotId: null });
     case 'cap-result': return go('result', { cur: S.pages.length - 1 });
+    case 'cap-fix': { const lp = S.pages[S.pages.length - 1]; if (lp) bookFixer(lp.shotId, 'capture'); return; }
+    case 't-lock': {
+      let on;
+      if (S.project.type === 'book') { S.project = await db.touchProject(S.pid, { lock: S.project.lock === false }); on = S.project.lock !== false; }
+      else { S.scanLock = !S.scanLock; on = S.scanLock; }
+      el.setAttribute('aria-pressed', on); el.textContent = on ? '영역 고정' : '영역 따라가기';
+      toast(on ? '초록 영역이 그 자리에 있어요' : '책이 조금 움직이면 영역이 따라가요');
+      return;
+    }
     case 'cap-done': return go('export');
     case 'shoot': return S._shoot && S._shoot();
     case 'fit': return S._fit && S._fit();
