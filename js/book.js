@@ -1,7 +1,7 @@
 // 0.3: 펼친 책 = 긴 가장자리 곡선 두 개(A·B, 점 다섯 개씩) + 가운데 접힌 곳(A[2]–B[2]).
 // A는 책의 위쪽 가장자리(결과에서 위가 되는 쪽), 점 순서는 책의 왼쪽 → 오른쪽.
 // 좌표는 사진 크기에 대한 0~1 비율.
-import { homography, rotate90 } from './imgproc.js';
+import { homography, rotate90, crop } from './imgproc.js';
 
 export const isBook = (r) => !!(r && r.A && r.B);
 const lerp = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
@@ -237,6 +237,11 @@ export function dewarpBook(src, r, { maxSide = 2400, split = true, flip = false,
   oh = Math.max(16, Math.round(oh * s));
   let L = renderPage(src, Lp, Math.max(16, Math.round(Lp.len * s)), oh);
   let R = renderPage(src, Rp, Math.max(16, Math.round(Rp.len * s)), oh);
+  // 가운데 접힌 곳의 그늘은 조금 잘라 냄(양쪽 2%)
+  if (split) {
+    const tl = Math.round(L.w * 0.02), tr = Math.round(R.w * 0.02);
+    L = crop(L, 0, 0, L.w - tl, L.h); R = crop(R, tr, 0, R.w - tr, R.h);
+  }
   if (flip) { L = rotate90(rotate90(L)); R = rotate90(rotate90(R)); [L, R] = [R, L]; }
   if (split) return [{ half: 'L', img: L }, { half: 'R', img: R }];
   const w = L.w + R.w, out = new Uint8ClampedArray(w * oh * 4);

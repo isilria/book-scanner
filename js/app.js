@@ -6,7 +6,7 @@ import { zipParts, unzip } from './zip.js';
 import * as ocr from './ocr.js';
 import { isBook, bookFromQuad, bookQuad, cloneBook, mixBook, bookDiff, moveBookPoint, smoothCurve, FULL_QUAD } from './book.js';
 
-export const VERSION = '0.3.0';
+export const VERSION = '0.3.1';
 const app = document.getElementById('app');
 const S = { screen: 'home', pid: null, project: null, pages: [], cur: 0, retakeShotId: null, updateReady: null };
 const prefs = Object.assign({ fontSize: 28, dark: false, rate: 1, multi: true, sens: 'mid', theme: 'auto', hand: 'R' }, JSON.parse(localStorage.getItem('bs-prefs') || '{}'));
@@ -474,8 +474,6 @@ async function bookFixer(shotId, from) {
         await db.importProject(S.project, [shot], []);
         const pages = await encodePages(pagesRaw);
         await db.replacePagesOfShot(S.project.id, shot.id, pages);
-        // 다음 장부터도 이 모양으로
-        if (from === 'capture') S.project = await db.touchProject(S.project.id, { region: cloneBook(curve) });
       } catch (err) { toast('다시 정리하지 못했어요: ' + (err.message || err)); }
       finally { pr.close(); }
       close();
